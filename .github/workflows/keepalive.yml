@@ -1,8 +1,8 @@
 name: Keep-alive Render
 
-# Empêche le backend Render (free tier) de s'endormir : un ping toutes les
-# ~10 min garde le serveur éveillé → fini les cold starts de 30-50 s et les
-# erreurs de reconnexion au premier appel. Sert aussi de moniteur d'uptime.
+# Contrôle périodique best-effort : GitHub peut retarder les exécutions et
+# désactive les schedules après une période d'inactivité du dépôt public.
+# Ce workflow ne garantit donc pas l'absence de démarrages à froid Render.
 on:
   schedule:
     - cron: "*/10 * * * *"   # toutes les 10 minutes (l'ordonnanceur GitHub peut décaler un peu)
@@ -11,12 +11,19 @@ on:
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Ping /health
         run: |
-          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 60 \
-            https://docretour-api.onrender.com/health || echo "000")
-          echo "HTTP $code"
-          # On ne fait pas échouer le job sur un réveil lent : l'objectif est
-          # juste de solliciter le serveur régulièrement.
-          if [ "$code" = "200" ]; then echo "✓ backend éveillé"; else echo "::warning::réponse $code (réveil en cours ?)"; fi
+          for attempt in 1 2 3; do
+            if curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
+              https://docretour-api.onrender.com/health -o /tmp/return-health.json \
+              && jq -e '.status == "healthy"' /tmp/return-health.json > /dev/null; then
+              echo "✓ backend éveillé"
+              exit 0
+            fi
+            echo "::warning::Contrôle $attempt/3 en échec (réveil ou incident)."
+            if [ "$attempt" -lt 3 ]; then sleep 10; fi
+          done
+          echo "::error::Le backend ne répond pas correctement après trois contrôles."
+          exit 1
