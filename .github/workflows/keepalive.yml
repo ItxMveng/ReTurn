@@ -1,29 +1,31 @@
 name: Keep-alive Render
 
-# Contrôle périodique best-effort : GitHub peut retarder les exécutions et
-# désactive les schedules après une période d'inactivité du dépôt public.
-# Ce workflow ne garantit donc pas l'absence de démarrages à froid Render.
+# Contrôle de disponibilité (pas de maintien artificiel en éveil).
+# Render Free peut se mettre en veille après 15 minutes; ce contrôle horaire
+# accepte les démarrages à froid et ne garantit pas une disponibilité continue.
 on:
   schedule:
-    - cron: "*/10 * * * *"   # toutes les 10 minutes (l'ordonnanceur GitHub peut décaler un peu)
+    - cron: "17 * * * *"
   workflow_dispatch: {}
+
+concurrency:
+  group: return-health-monitor
+  cancel-in-progress: false
 
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - name: Ping /health
         run: |
-          for attempt in 1 2 3; do
-            if curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
-              https://docretour-api.onrender.com/health -o /tmp/return-health.json \
-              && jq -e '.status == "healthy"' /tmp/return-health.json > /dev/null; then
-              echo "✓ backend éveillé"
-              exit 0
-            fi
-            echo "::warning::Contrôle $attempt/3 en échec (réveil ou incident)."
-            if [ "$attempt" -lt 3 ]; then sleep 10; fi
-          done
-          echo "::error::Le backend ne répond pas correctement après trois contrôles."
-          exit 1
+          # curl retente les erreurs HTTP transitoires (429, 5xx) et respecte
+          # Retry-After ; les tentatives sont espacées, bornées et non superposées.
+          if body=$(curl --fail --silent --show-error --retry 2 --retry-delay 60 --retry-max-time 240 \
+            --connect-timeout 10 --max-time 90 https://docretour-api.onrender.com/health) \
+            && printf '%s\n' "$body" | jq -e '.status == "healthy"' >/dev/null; then
+            echo "✓ API saine"
+          else
+            echo "::error::Le contrôle de disponibilité du backend est en échec."
+            exit 1
+          fi
